@@ -6,9 +6,11 @@
 #include <vector>
 
 namespace whu {
-// 每 3 像素取一个 8×8 参考块。固定最相似的 8 块，在后续各轮复用。
+// 8×8 参考块及其最相似的 7 个邻块。匹配结果一直复用到下一次更新。
 class PatchGroups {
-    static constexpr int n = 8, stride = 3, radius = 17;
+    static constexpr int n = 8;
+    bool twoSided;
+    int stride, radius;
     using Block = cv::Matx<float, n, n>;
     using Group = std::array<int, n>;
     using Stack = std::array<Block, n>;
@@ -68,8 +70,17 @@ class PatchGroups {
     }
 
     // 同时使用逐系数维纳增益和组内相关矩阵。组变换未归一化，能量放大 n 倍。
-    static float filter(Stack &values, const Stack &pilot, float sigma) {
-        const float q = sigma * sigma * n;
+    float filter(Stack &values, const Stack &pilot, float sigma) const {
+        float q = sigma * sigma * n;
+        if (twoSided) {
+            // Hadamard 把能量放大 n 倍。除以块数与每块像素数后得到平均块内方差。
+            float ac = 0;
+            for (const auto &block : pilot)
+                for (int l = 1; l < n * n; ++l)
+                    ac += block.val[l] * block.val[l];
+            float variance = ac / (n * n * n * n);
+            q *= std::pow((variance + 64.f) / 464.f, -.08f);
+        }
         Block gram;
         for (int i = 0; i < n; i++)
             for (int j = 0; j <= i; j++) {
@@ -80,8 +91,21 @@ class PatchGroups {
             }
         const Block identity = Block::eye();
         bool ok = false;
-        const Block matrix = identity - (gram + identity).inv(cv::DECOMP_CHOLESKY, &ok);
+        const Block inv = (gram + identity).inv(cv::DECOMP_CHOLESKY, &ok);
         CV_Assert(ok);
+        const Block matrix = identity - inv;
+        // V 为当前系数，P 为引导系数。先算 VPᵀ，避免构造 63×63 的块内矩阵。
+        Block right;
+        if (twoSided) {
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j) {
+                    float dot = 0;
+                    for (int l = 1; l < n * n; ++l)
+                        dot += values[i].val[l] * pilot[j].val[l];
+                    right(i, j) = dot / (q * 32);
+                }
+            right = (.375f * identity + .25f * inv) * (right * inv);
+        }
         float energy = 1;
         for (int j = 0; j < n * n; j++) {
             cv::Vec<float, n> v;
@@ -89,10 +113,18 @@ class PatchGroups {
                 v[k] = values[k].val[j];
             // 块均值跳过相关矩阵滤波，组的总均值原样通过。
             auto joint = j == 0 ? v : matrix * v;
+            if (twoSided && j != 0) {
+                cv::Vec<float, n> column;
+                for (int k = 0; k < n; ++k)
+                    column[k] = pilot[k].val[j];
+                // 左侧利用块间相关性，右侧利用块内系数相关性，重合部分只补偿一次。
+                joint = .375f * joint + right * column;
+            }
             for (int k = 0; k < n; k++) {
                 float z = pilot[k].val[j];
                 float gain = (j == 0 && k == 0) ? 1.f : z * z / (z * z + q);
-                values[k].val[j] = (gain * v[k] + joint[k]) / (2 * n);
+                values[k].val[j] = twoSided && j != 0 ? (.25f * gain * v[k] + joint[k]) / n
+                                                      : (gain * v[k] + joint[k]) / (2 * n);
                 energy += gain * gain;
             }
         }
@@ -100,8 +132,9 @@ class PatchGroups {
     }
 
   public:
-    explicit PatchGroups(const cv::Mat1f &guide)
-        : w(guide.cols), h(guide.rows), nx((w - n + stride - 1) / stride + 1),
+    explicit PatchGroups(const cv::Mat1f &guide, bool both = false)
+        : twoSided(both), stride(both ? 2 : 3), radius(both ? 26 : 17), w(guide.cols),
+          h(guide.rows), nx((w - n + stride - 1) / stride + 1),
           ny((h - n + stride - 1) / stride + 1), groups(nx * ny) {
         CV_Assert(w >= n && h >= n);
         for (int a = 0; a < n; ++a)
@@ -123,8 +156,8 @@ class PatchGroups {
                   guide.size() == src.size());
         cv::Mat1f out(h, w, 0.f), weight(h, w, 0.f);
         // 间隔一个条带并行写回，避免重叠块同时修改同一个像素。
-        constexpr int band = 24;
-        static_assert(band * stride > 2 * radius + n);
+        const int band = twoSided ? 32 : 24;
+        CV_Assert(band * stride > 2 * radius + n);
         int stripes = (ny + band - 1) / band;
         for (int parity = 0; parity < 2; ++parity) {
             cv::parallel_for_(cv::Range(0, (stripes + 1 - parity) / 2), [&](const cv::Range &r) {

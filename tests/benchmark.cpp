@@ -23,12 +23,13 @@ static Mat degrade(const Mat &src, int seed) {
 
 int main(int argc, char **argv) try {
     const bool compare = argc == 3 && std::string(argv[2]) == "--v2";
-    if (argc != 2 && !compare)
-        throw std::runtime_error("usage: benchmark input.tif [--v2]");
+    const bool third = argc == 3 && std::string(argv[2]) == "--v3";
+    if (argc != 2 && !compare && !third)
+        throw std::runtime_error("usage: benchmark input.tif [--v2|--v3]");
     Mat src = imread(argv[1], IMREAD_UNCHANGED);
     if (src.type() != CV_8UC3 || src.empty())
         throw std::runtime_error("RGB8 image required");
-    setNumThreads(1);
+    setNumThreads(third ? 4 : 1);
     std::cout << "sample,method,ssim,psnr_db\n" << std::fixed << std::setprecision(6);
     // 不使用榜单真值。缩图后改变方向或对比度，考察不同影像条件下的表现。
     struct Scene {
@@ -52,7 +53,7 @@ int main(int argc, char **argv) try {
                             {"check_b", {640, 512}, false, .73, 0, .42, 9272},
                             {"check_c", {405, 324}, true, .43, 5, .78, 9273},
                             {"check_d", {360, 288}, false, 1, 0, .51, 9274}};
-    const size_t count = compare ? std::size(scenes) : 5;
+    const size_t count = (compare || third) ? std::size(scenes) : 5;
     for (size_t i = 0; i < count; ++i) {
         const auto &s = scenes[i];
         Mat ref;
@@ -68,6 +69,14 @@ int main(int argc, char **argv) try {
             std::cout << s.name << ',' << name << ',' << v.ssim << ',' << v.psnr << '\n';
             return v.ssim;
         };
+        if (third) {
+            score("v2", restore(y, v2));
+            Params luma = v3;
+            luma.stage = Stage::two_sided;
+            score("two_sided", restore(y, luma));
+            score("v3", restore(y, v3));
+            continue;
+        }
         if (compare) {
             score("balanced", restore(y));
             auto guided = balanced;

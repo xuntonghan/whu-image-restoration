@@ -8,10 +8,13 @@
 int main(int argc, char **argv) try {
     namespace fs = std::filesystem;
     if (argc < 3 || argc > 4)
-        throw std::runtime_error("usage: restore input.tif output.tif [balanced|smooth|detail|v2]");
+        throw std::runtime_error(
+            "usage: restore input.tif output.tif [balanced|smooth|detail|v2|v3]");
     std::string mode = argc == 4 ? argv[3] : "balanced";
     whu::Params p = whu::balanced;
-    if (mode == "v2")
+    if (mode == "v3")
+        p = whu::v3;
+    else if (mode == "v2")
         p = whu::v2;
     else if (mode == "smooth")
         p = whu::smooth;

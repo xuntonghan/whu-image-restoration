@@ -76,7 +76,10 @@ struct Gradient {
     Mat3f tensor;
     Mat2f guide;
     Mat1f gain, cross;
-    explicit Gradient(Size s, const Mat1f &luma) : dual(s, Vec2f(0, 0)), g(s), tensor(s) {
+    Mat2f other;
+    Mat1f gain2, cross2, slope;
+    Gradient(Size s, const Mat1f &luma, const Mat1f &chroma)
+        : dual(s, Vec2f(0, 0)), g(s), tensor(s) {
         if (luma.empty())
             return;
         guide.create(s);
@@ -89,7 +92,30 @@ struct Gradient {
                 gain(y, i) = u.dot(u);
             }
         GaussianBlur(gain, gain, Size(7, 7), 1.4);
-        gain = .8f / (gain + 8.f);
+        if (chroma.empty()) {
+            gain = .8f / (gain + 8.f);
+            return;
+        }
+        // 两路引导。先扣掉另一色差与亮度重复的部分，避免同一边缘被放大两次。
+        other.create(s);
+        gain2.create(s);
+        slope.create(s);
+        cross2.create(s);
+        for (int y = 0; y < s.height; ++y)
+            for (int i = 0; i < s.width; ++i) {
+                Vec2f v = difference(chroma, y, i);
+                other(y, i) = v;
+                gain2(y, i) = v.dot(v);
+                slope(y, i) = v.dot(guide(y, i));
+            }
+        GaussianBlur(gain2, gain2, Size(7, 7), 1.4);
+        GaussianBlur(slope, slope, Size(7, 7), 1.4);
+        for (size_t i = 0; i < luma.total(); ++i) {
+            float a = 1.f / (gain[0][i] + 8.f), c = slope[0][i];
+            gain[0][i] = .8f * a;
+            slope[0][i] = c * a;
+            gain2[0][i] = .6f / (.75f + std::max(0.f, gain2[0][i] - c * slope[0][i]));
+        }
     }
 
     void shrink(const Mat1f &x, float tau, Mat1f &div) {
@@ -99,12 +125,16 @@ struct Gradient {
                 Vec2f v = difference(x, y, i) + dual(y, i);
                 if (!guide.empty())
                     cross(y, i) = v.dot(guide(y, i));
+                if (!other.empty())
+                    cross2(y, i) = v.dot(other(y, i));
                 g(y, i) = v;
                 tensor(y, i) = {v[0] * v[0], v[1] * v[1], v[0] * v[1]};
             }
         GaussianBlur(tensor, tensor, Size(7, 7), 1.4);
         if (!guide.empty())
             GaussianBlur(cross, cross, Size(7, 7), 1.4);
+        if (!other.empty())
+            GaussianBlur(cross2, cross2, Size(7, 7), 1.4);
         const float q = tau * tau;
         // 对结构张量 T，扣除 q(T+qI)^(-1)g，保留强方向。dual 记录本轮扣除量。
         for (size_t i = 0; i < x.total(); ++i) {
@@ -115,6 +145,11 @@ struct Gradient {
             auto r = v;
             if (!guide.empty())
                 r -= guide[0][i] * (gain[0][i] * cross[0][i]);
+            if (!other.empty()) {
+                const float c = slope[0][i];
+                const float w = gain2[0][i] * (cross2[0][i] - c * cross[0][i]);
+                r -= (other[0][i] - guide[0][i] * c) * w;
+            }
             dual[0][i] = Vec2f(b * r[0] - c * r[1], a * r[1] - c * r[0]) * (q / (a * b - c * c));
             v -= 2.f * dual[0][i]; // 下一步需要收缩后的梯度减去对偶变量
         }
@@ -150,23 +185,30 @@ struct Model {
             }
     }
     // 以第一版的张量解为引导，在已知频响与块组收缩之间迭代。
-    Mat1f refine(const Mat2f &data, const Mat1f &start) {
-        constexpr float beta = .0025f, alpha = .08f, sigma = 11.f;
-        PatchGroups patches(start);
+    Mat1f refine(const Mat2f &data, const Mat1f &start, bool both = false) {
+        constexpr float beta = .0025f, sigma = 11.f;
+        const float alpha = both ? .06f : .08f;
+        const int rounds = both ? 14 : 6;
+        PatchGroups patches(start, both);
         Mat1f x, z = start.clone(), dual(start.size(), 0.f), inv(h.size());
         for (size_t i = 0; i < h.total(); ++i) {
             float k = h[0][i];
             inv[0][i] = 1.f / (k * k + beta + alpha * prior[0][i]);
         }
-        for (int it = 0; it < 6; ++it) {
+        for (int it = 0; it < rounds; ++it) {
+            if (both && it == 6)
+                patches = PatchGroups(z, true);
             fft.transform(z - dual);
             for (size_t i = 0; i < h.total(); ++i)
                 fft.freq[0][i] = (data[0][i] + beta * fft.freq[0][i]) * inv[0][i];
             fft.inverse(x);
             cv::max(x, 0., x);
             cv::min(x, 255., x);
+            Mat1f previous = z;
             z = patches.denoise(x + dual, z, sigma);
             dual += .7f * (x - z);
+            if (both && it + 1 < rounds)
+                z += .25f * (z - previous);
         }
         return z;
     }
@@ -189,7 +231,8 @@ struct Model {
         return x + gain * (x - blur(x, 1.5)) - fine.mul(damping) + mid.mul(boost);
     }
 
-    Mat1f solve(const Mat1f &input, const Params &p, float scale, const Mat1f &luma = {}) {
+    Mat1f solve(const Mat1f &input, const Params &p, float scale, const Mat1f &luma = {},
+                const Mat1f &chroma = {}) {
         fft.transform(input);
         auto data = fft.freq.clone();
         Mat1f out, inv(h.size());
@@ -204,7 +247,7 @@ struct Model {
         fft.inverse(out);
         if (!p.iterations)
             return out;
-        Gradient gradient(out.size(), luma);
+        Gradient gradient(out.size(), luma, chroma);
         Mat1f div(out.size());
         for (int it = 0; it < p.iterations; ++it) {
             gradient.shrink(out, p.threshold / std::sqrt(scale), div);
@@ -219,6 +262,11 @@ struct Model {
             }
         }
         if (scale == 1 && p.stage >= Stage::groups) {
+            if (p.stage >= Stage::two_sided) {
+                const auto dense = refine(data, out, true);
+                const auto base = refine(data, out);
+                return .65f * contrast(dense, p.gain) + .35f * contrast(base, v2.gain);
+            }
             out = refine(data, out);
             if (p.stage == Stage::adaptive)
                 return contrast(out, p.gain);
@@ -248,9 +296,18 @@ Mat restore(const Mat &input, Params p, bool binary, bool rgb) {
     Model model(input.size(), binary);
     bool guided = !rgb && p.stage != Stage::original;
     const float scales[] = {1, guided ? 21.f : 35.f, guided ? 45.f : 75.f};
-    for (int i = 0; i < 3; ++i)
-        planes[i] = model.solve(planes[i], p, rgb ? 3 : scales[i],
-                                guided && i ? Mat1f(planes[0]) : Mat1f());
+    if (guided && p.stage == Stage::coupled) {
+        planes[0] = model.solve(planes[0], p, 1);
+        // 先求 C2 初值，再用 Y 与另一色差的梯度依次引导 C1 和 C2。
+        auto c2 = model.solve(planes[2], p, scales[2], planes[0]);
+        planes[1] = model.solve(planes[1], p, 1.25f * scales[1], planes[0], c2);
+        c2.release();
+        planes[2] = model.solve(planes[2], p, 1.25f * scales[2], planes[0], planes[1]);
+    } else {
+        for (int i = 0; i < 3; ++i)
+            planes[i] = model.solve(planes[i], p, rgb ? 3 : scales[i],
+                                    guided && i ? Mat1f(planes[0]) : Mat1f());
+    }
     merge(planes, 3, src);
     if (!rgb)
         transform(src, src, basis.inv());

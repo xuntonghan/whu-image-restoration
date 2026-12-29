@@ -1,29 +1,40 @@
 # 题目 4 · 遥感影像复原
 
-**下一次动态榜建议提交 [whu_sub2_v2.tif](submission/whu_sub2_v2.tif)**。从 GitHub 文件页用 **Download raw file** 下载。每次只选一张 TIFF，不上传 ZIP 或预览图。
+**动态榜下一次建议只交 [whu_sub2_v3.tif](submission/whu_sub2_v3.tif)**。GitHub 文件页选择 **Download raw file**。程序不会登录或提交到平台。
 
-| 版本 | 作用 | 平台 SSIM | 平台 PSNR |
+| 版本 | 主要改动 | 平台 SSIM | 平台 PSNR |
 |---|---|---:|---:|
-| [首版均衡](submission/whu_sub2_restored.tif) | 组长已提交，保留原文件 | 0.89544517 | 31.661844 dB |
-| [第二版 V2](submission/whu_sub2_v2.tif) | 相似图块协同复原、亮度引导色差、局部自适应增强 | 待实测 | 待实测 |
+| [首版均衡](submission/whu_sub2_restored.tif) | 频域维纳与方向梯度收缩 | 0.89544517 | 31.661844 dB |
+| [V2](submission/whu_sub2_v2.tif) | 相似块协同滤波，亮度引导色差 | **0.90194116** | **31.913862 dB** |
+| [V3](submission/whu_sub2_v3.tif) | 块间与块内联合收缩，重新匹配，双引导色差 | 待实测 | 待实测 |
 
-两版均为单页 TIFF，宽 3153、高 2491，RGB 三通道，每通道 8 位，采用 PackBits 无损压缩。已回读核对像素。程序不登录平台。
+平台分数来自组长提供的两次提交记录。目前没有达到 SSIM ≥ 0.95 和 PSNR > 40 dB 的实测结果。三版都从题目输入独立生成，保留 3153 × 2491、单页 RGB8 TIFF、PackBits 无损压缩和 72 dpi。复原代码不使用训练、联网模型或外部图像。
 
-**[V2 算法和复现](docs/v2.md)** · [14 组同条件对照](experiments/benchmark_v2.csv) · [全尺寸回模糊记录](experiments/diagnostics_v2.txt)
+**[V3 方法、文献和失分分析](docs/v3.md)** · [V2 算法](docs/v2.md) · [编译与复现](docs/BUILD.md) · [全尺寸回模糊记录](experiments/diagnostics_v3.txt)
 
-14 组模拟实验的平均 SSIM 从 0.846902 提升至 0.854009，平均 PSNR 从 29.508 提升至 29.748 dB。所有样本来自同一输入，不能将模拟增量直接加到榜单成绩上。
+## 本地对照
 
-| 题目输入 | 首版均衡 | 第二版 V2 |
+以下是按样本平均的模拟结果。三个集合的参考影像来源不同，不能将增量直接加到榜单分数上。
+
+| 参考来源 | V2 → V3 平均 SSIM | V2 → V3 平均 PSNR / dB | 两项均提高 |
+|---|---:|---:|---:|
+| [题图缩放及旋转](experiments/benchmark_v3.csv) | 0.854009 → 0.855709 | 29.748 → 29.832 | 14 / 14 |
+| [8 处美国校园航片](experiments/benchmark_naip.csv) | 0.821472 → 0.824470 | 28.974 → 29.096 | 8 / 8 |
+| [武大同址影像的九个裁片](experiments/benchmark_campus.csv) | 0.797464 → 0.798526 | 28.897 → 28.953 | 8 / 9 |
+
+同址右上角的密林裁片出现回退。全部单项结果都在表内链接中。公开航片和同址影像只用于测试与分析。
+
+| 题目输入 | V2 | V3 |
 |:---:|:---:|:---:|
-| ![原始影像](docs/images/before.png) | ![均衡版局部](docs/images/after.png) | ![V2 相同局部](docs/images/v2.png) |
+| ![原始影像](docs/images/before.png) | ![V2 局部](docs/images/v2.png) | ![V3 局部](docs/images/v3.png) |
 
-同一位置原尺寸裁片，左上角为 (1760, 875)，宽 560、高 370 像素。预览 PNG 仅作对比。
+同一位置原尺寸裁片，左上角为 (1760, 875)，宽 560、高 370 像素。PNG 只作预览。
 
 ## 组长提交顺序
 
-1. 在“打榜过程”上传 V2，记录实际 SSIM 与 PSNR。第一轮打榜截图中的均衡版成绩已记在上表。
-2. 对比平台成绩，优先选择 SSIM 高的版本。仅做对照的首版参数结果位于 [experiments/candidates/](experiments/candidates/)。
-3. 在“结果提交”单独上传实测 SSIM 最高的那张。课件规定每组每天可试 5 次，最终提交仅 1 次。动态榜与最终榜的入口分开。
+1. 在“打榜过程”上传 V3，记录实际 SSIM 和 PSNR，保留 V2 文件。
+2. 优先比较平台主指标 SSIM。PSNR 同时对照组内目标 40 dB。首版参数备选放在 [experiments/candidates/](experiments/candidates/)。
+3. 在“结果提交”单独上传选定的单张 TIFF。课件规定每组每天可试 5 次，最终提交仅 1 次。动态榜与最终榜的入口分开。
 
 按组长提供的页面截图，时间均为北京时间。
 
@@ -36,14 +47,14 @@
 
 | 用途 | 文件或目录 | 内容 |
 |---|---|---|
-| 打榜 | [submission/](submission/) | 已验证的首版与待打榜的 V2 |
+| 打榜 | [submission/](submission/) | 已打榜的首版、V2 及待打榜的 V3 |
 | 课程交代码 | [源码 ZIP](packages/whu_task4_code.zip) | C++17、CMake、测试和编译说明，不含题目数据 |
-| 课堂宣讲 | [演示文稿](presentation/restoration.pptx) | 首轮算法与本地实验，第二轮见 V2 导读 |
+| 课堂宣讲 | [演示文稿](presentation/restoration.pptx) | 首轮算法与本地实验，后续改动见 V2、V3 导读 |
 | 讲解准备 | [算法导读](docs/algorithm.md) · [编译与运行](docs/BUILD.md) | 对应代码的推导、限制与复现方法 |
 | 输入 | [data/](data/) | 组长下载的退化 TIFF |
 | 实现 | [src/](src/) · [CMakeLists.txt](CMakeLists.txt) | main.cpp 负责读写和核验，restore.cpp 负责复原，patches.hpp 负责块组协同滤波，restore.hpp 定义参数 |
 | 检验 | [tests/](tests/) · [metrics.hpp](src/metrics.hpp) | 代理实验、回模糊诊断、SSIM 与 PSNR、单元测试 |
-| 结果 | [experiments/](experiments/) | 参数备选、对照 CSV、诊断记录、TIFF 校验值 |
+| 结果 | [experiments/](experiments/) | [公共航片及出处](experiments/naip/)、对照 CSV、诊断记录、TIFF 校验值 |
 | 课程依据 | [references/](references/) | 原课件与空白报告模板，仅供组内查阅 |
 | 本地工作目录 | `build/` | 可执行文件与临时文件，不入库 |
 
@@ -76,7 +87,7 @@
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
-./build/restore data/whu_sub2_degradation.tif build/result.tif v2
+./build/restore data/whu_sub2_degradation.tif build/result.tif v3
 ```
 
 开发时按 [Ponytail](https://github.com/DietrichGebert/ponytail/blob/main/skills/ponytail/SKILL.md) 的精简原则复用现有库，各版本共用一份求解器。OpenCV 负责图像操作，FFTW 复用正反变换计划，clang-format 统一 C++ 格式。这些开发辅助工具不参与评分。
