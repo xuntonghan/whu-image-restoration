@@ -1,16 +1,18 @@
 #pragma once
 #include <opencv2/core.hpp>
+
 namespace whu {
 struct Params {
-    float regularity = 1;
-    int iterations = 12;
-    float beta = 0.0015f;
-    float threshold = 2.0f;
-    float smooth = .20f;
-    float gain = 0;
-    float radius = .8f;
-    float power = 1;
+    float beta = .0045f;    // 梯度一致性权重
+    float threshold = 3.6f; // 方向收缩尺度，单位为灰度级
+    float smooth = .14f;    // 迭代中保留的频谱正则比例
+    float gain = .12f;      // 反锐化掩模增益
+    int iterations = 20;
 };
+inline constexpr Params balanced{}, smooth{.006f, 3.1f, .28f, .05f},
+    detail{.0025f, 4.3f, .08f, .20f};
+
+// binary 和 rgb 用于消融实验，分别换成二值圆盘和三个独立颜色通道。
 cv::Mat1f psf(bool binary = false);
-cv::Mat restore(const cv::Mat& input, Params p = {}, bool binary = false, bool rgb = false);
-}
+cv::Mat restore(const cv::Mat &input, Params p = balanced, bool binary = false, bool rgb = false);
+} // namespace whu

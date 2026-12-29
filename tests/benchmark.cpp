@@ -4,48 +4,74 @@
 #include <opencv2/imgcodecs.hpp>
 #include <iostream>
 #include <iomanip>
+#include <stdexcept>
+
 using namespace cv;
 using namespace whu;
 
-Mat degrade(const Mat& src, int seed) {
-    auto kernel=psf();
-    Mat tmp, output,noise(src.size(), CV_32FC3);
-    copyMakeBorder(src,tmp,3,3,10,10,BORDER_WRAP);
-    filter2D(tmp,output,CV_32F,kernel);
-    RNG(seed).fill(noise,RNG::NORMAL,Scalar::all(0),Scalar::all(.005*255));
-    output=output(Rect(10,3,src.cols,src.rows))+noise;
-    output.convertTo(output,CV_8U);
-    return output;
+static Mat degrade(const Mat &src, int seed) {
+    Mat tmp, blurred, noise(src.size(), CV_32FC3);
+    copyMakeBorder(src, tmp, 3, 3, 10, 10, BORDER_WRAP);
+    filter2D(tmp, blurred, CV_32F, psf());
+    RNG(seed).fill(noise, RNG::NORMAL, Scalar::all(0), Scalar::all(.005 * 255));
+    Mat noisy = blurred(Rect(10, 3, src.cols, src.rows)) + noise;
+    noisy.convertTo(noisy, CV_8U);
+    return noisy;
 }
-int main(int argc,char**argv) {
-    cv::setNumThreads(1);
-    Mat src=imread("data/whu_sub2_degradation.tif"),ref;
-    auto val=[&](int i,float d){return argc>i?float(std::stod(argv[i])):d;};
-    int mode=val(1,0);
-    if(mode==0){ resize(src,ref,Size(480,384),0,0,INTER_AREA);rotate(ref,ref,ROTATE_90_CLOCKWISE); }
-    if(mode==1){ resize(src,ref,Size(400,320),0,0,INTER_AREA); }
-    if(mode==2){ resize(src,ref,Size(512,400),0,0,INTER_AREA);Mat tmp;GaussianBlur(ref,tmp,Size(5,5),1.1);addWeighted(ref,1.7,tmp,-.7,0,ref); }
-    if(mode>=3){
-        resize(src,ref,Size(400,320),0,0,INTER_AREA);
-        if(mode==3||mode==5) rotate(ref,ref,ROTATE_90_CLOCKWISE);
-        GaussianBlur(ref,ref,Size(5,5),.52);
-        const double level=(mode==5?.24:.53);
-        ref.convertTo(ref,CV_8U,level,mode==5?0:22);
-    }
-    auto y=degrade(ref,2026+mode);
-    auto score=[&](const char* name,const Mat& result){
-        auto s=evaluate(ref.data,result.data,ref.cols,ref.rows);
-        std::cout<<name<<","<<std::fixed<<std::setprecision(6)<<s.ssim<<","<<s.psnr<<std::endl;
+
+int main(int argc, char **argv) try {
+    if (argc != 2)
+        throw std::runtime_error("usage: benchmark input.tif");
+    Mat src = imread(argv[1], IMREAD_UNCHANGED);
+    if (src.type() != CV_8UC3 || src.empty())
+        throw std::runtime_error("RGB8 image required");
+    setNumThreads(1);
+    std::cout << "sample,method,ssim,psnr_db\n" << std::fixed << std::setprecision(6);
+    // 不使用榜单真值。缩图后改变方向或对比度，考察不同影像条件下的表现。
+    struct Scene {
+        const char *name;
+        Size size;
+        bool rotate;
+        double contrast, offset, blur;
+        int seed;
     };
-    Params p;
-    p.iterations=val(2,12);p.regularity=val(3,1);p.beta=val(4,.0015);p.threshold=val(5,2);
-    p.smooth=val(6,.2);p.gain=val(7,0);p.radius=val(8,.8);p.power=val(9,1);
-    if(argc==1) {
-        score("input",y);
-        Params base; base.iterations=0;
-        score("binary",restore(y,base,true,true));
-        score("rgb",restore(y,base,false,true));
-        score("wiener",restore(y,base));
+    const Scene scenes[] = {{"rotated", {480, 384}, true, 1, 0, 0, 2026},
+                            {"muted_rotated", {400, 320}, true, .53, 22, .52, 2029},
+                            {"muted", {400, 320}, false, .53, 22, .52, 2030},
+                            {"dark", {400, 320}, true, .24, 0, .52, 2031},
+                            {"extra_scale", {525, 415}, false, .65, 12, .6, 1024}};
+    for (auto &s : scenes) {
+        Mat ref;
+        resize(src, ref, s.size, 0, 0, INTER_AREA);
+        if (s.rotate)
+            rotate(ref, ref, ROTATE_90_CLOCKWISE);
+        if (s.blur > 0)
+            GaussianBlur(ref, ref, Size(5, 5), s.blur);
+        ref.convertTo(ref, CV_8U, s.contrast, s.offset);
+        Mat y = degrade(ref, s.seed);
+        auto score = [&](const char *name, const Mat &result) {
+            auto v = evaluate(ref.data, result.data, ref.cols, ref.rows);
+            std::cout << s.name << ',' << name << ',' << v.ssim << ',' << v.psnr << '\n';
+            return v.ssim;
+        };
+        double initial = score("degraded", y);
+        Params p = balanced;
+        p.iterations = 0;
+        score("binary_rgb", restore(y, p, true, true));
+        score("area_rgb", restore(y, p, false, true));
+        score("wiener", restore(y, p));
+        p.iterations = 4;
+        p.gain = 0;
+        score("tensor_4", restore(y, p));
+        p.iterations = 20;
+        score("tensor_20", restore(y, p));
+        double final = score("balanced", restore(y));
+        score("detail", restore(y, whu::detail));
+        score("smooth", restore(y, smooth));
+        if (!(final > initial))
+            throw std::runtime_error("expected a proxy SSIM improvement");
     }
-    score("restore",restore(y,p));
+} catch (const std::exception &e) {
+    std::cerr << e.what() << '\n';
+    return 1;
 }

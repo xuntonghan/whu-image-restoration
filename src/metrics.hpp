@@ -17,8 +17,8 @@ struct Metrics {
 
 // 两幅等大、连续存储的 RGB8 影像。PSNR 用全部样本，完全相同返回正无穷。
 // 本地 SSIM 约定：逐通道，11×11 高斯窗，σ=1.5，只统计完整窗口，采用总体方差。
-inline Metrics evaluate(const std::uint8_t* reference, const std::uint8_t* result,
-                        int width, int height) {
+inline Metrics evaluate(const std::uint8_t *reference, const std::uint8_t *result, int width,
+                        int height) {
     constexpr int n = 11;
     if (!reference || !result || width < n || height < n)
         throw std::invalid_argument("SSIM requires two RGB8 images of at least 11x11");
@@ -30,7 +30,8 @@ inline Metrics evaluate(const std::uint8_t* reference, const std::uint8_t* resul
         kernel[i] = std::exp(-0.5 * d * d);
         sum += kernel[i];
     }
-    for (double& k : kernel) k /= sum;
+    for (double &k : kernel)
+        k /= sum;
 
     constexpr double c1 = 2.55 * 2.55, c2 = 7.65 * 7.65;
     const int cols = width - n + 1;
@@ -58,26 +59,27 @@ inline Metrics evaluate(const std::uint8_t* reference, const std::uint8_t* resul
                     h[4] += k * a * b;
                 }
                 rows[std::size_t(y % n) * cols + x] = h;
-                if (y < n - 1) continue;
+                if (y < n - 1)
+                    continue;
 
                 Moments m{};
                 for (int j = 0; j < n; ++j) {
-                    const auto& row = rows[std::size_t((y - j) % n) * cols + x];
+                    const auto &row = rows[std::size_t((y - j) % n) * cols + x];
                     for (std::size_t t = 0; t < m.size(); ++t)
                         m[t] += kernel[j] * row[t];
                 }
                 const auto [a, b, aa, bb, ab] = m;
                 const double luminance = (2 * a * b + c1) / (a * a + b * b + c1);
-                const double structure = (2 * (ab - a * b) + c2)
-                                       / ((aa - a * a) + (bb - b * b) + c2);
+                const double structure =
+                    (2 * (ab - a * b) + c2) / ((aa - a * a) + (bb - b * b) + c2);
                 total += luminance * structure;
             }
         }
     }
     const double mse = squaredError / (3.0 * width * height);
-    const double psnr = mse == 0 ? std::numeric_limits<double>::infinity()
-                                 : 10 * std::log10(255.0 * 255.0 / mse);
+    const double psnr =
+        mse == 0 ? std::numeric_limits<double>::infinity() : 10 * std::log10(255.0 * 255.0 / mse);
     return {total / (3.0 * cols * (height - n + 1)), psnr};
 }
 
-}  // namespace whu
+} // namespace whu
