@@ -8,3 +8,5 @@ row   measured      area    binary
   3   0.040868  0.039827  0.034483
 MAE   area=0.000786  binary=0.018832
 Reblur RMSE (0-255)   R=1.336078  G=1.338459  B=1.336974  overall=1.337171
+V2 vs candidate: RMS=0.75650984  SSIM=0.998048558
+Conditional upper bounds only (same metrics and reference): SSIM=0.92765603  PSNR=32.994069 dB

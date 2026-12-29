@@ -1,4 +1,6 @@
 #include "restore.hpp"
+#include "metrics.hpp"
+#include <algorithm>
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -46,8 +48,8 @@ static void checkReblur(const Mat &input, const Mat &restored, const Mat1f &kern
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        std::fprintf(stderr, "Usage: diagnose input.tif output.tif\n");
+    if (argc != 3 && argc != 4) {
+        std::fprintf(stderr, "Usage: diagnose input.tif output.tif [scored_v2.tif]\n");
         return 2;
     }
     Mat input = imread(argv[1], IMREAD_UNCHANGED), restored = imread(argv[2], IMREAD_UNCHANGED);
@@ -59,4 +61,22 @@ int main(int argc, char **argv) {
     auto area = whu::psf(false);
     checkSeam(input, area, whu::psf(true));
     checkReblur(input, restored, area);
+    if (argc == 4) {
+        Mat prev = imread(argv[3], IMREAD_UNCHANGED);
+        if (prev.type() != CV_8UC3 || prev.size() != restored.size() || !prev.isContinuous() ||
+            !restored.isContinuous() || prev.rows < 11) {
+            std::fprintf(stderr, "Expected matching RGB8 V2 image.\n");
+            return 1;
+        }
+        // 仅当榜单和本地使用同一指标定义、同一参考图时才成立。参见 docs/v3.md。
+        constexpr double ssim2 = .90194116, psnr2 = 31.913862;
+        auto pair = whu::evaluate(prev.data, restored.data, prev.cols, prev.rows);
+        const double rms = norm(prev, restored, NORM_L2) / std::sqrt(3. * prev.total());
+        double gap = std::sqrt(1 - ssim2) - std::sqrt(std::max(0., 1 - pair.ssim));
+        double minError = std::abs(255. * std::pow(10., -psnr2 / 20.) - rms);
+        std::printf("V2 vs candidate: RMS=%.8f  SSIM=%.9f\n", rms, pair.ssim);
+        std::printf(
+            "Conditional upper bounds only (same metrics and reference): SSIM=%.8f  PSNR=%.6f dB\n",
+            1. - gap * gap, 20. * std::log10(255. / minError));
+    }
 }
