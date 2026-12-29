@@ -29,11 +29,13 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 
+./build/restore data/whu_sub2_degradation.tif build/whu_sub2_v2.tif v2
 ./build/restore data/whu_sub2_degradation.tif build/balanced.tif
 ./build/restore data/whu_sub2_degradation.tif build/detail.tif detail
 ./build/restore data/whu_sub2_degradation.tif build/smooth.tif smooth
 
 ./build/benchmark data/whu_sub2_degradation.tif > build/benchmark.csv
+./build/benchmark data/whu_sub2_degradation.tif --v2 > build/benchmark_v2.csv
 ./build/diagnose data/whu_sub2_degradation.tif build/balanced.tif
 ```
 
@@ -41,7 +43,7 @@ Visual Studio 多配置构建的可执行文件在 `build/Release/`，例为 `.\
 
 ## 输出与检查
 
-- restore 只接收本题尺寸的 8 位三通道图像。默认均衡参数，文件名需以 .tif 结尾，已存在的同名输出会被覆盖。程序阻止输入输出指向同一文件，写出后回读并逐像素核对。
-- benchmark 从输入构造五组代理实验，逐组输出九种处理阶段或参数的 SSIM 和 PSNR。diagnose 检查原图上下边界亮度响应，并计算复原图再模糊与输入间的均方根误差。
+- restore 只接收本题尺寸的 8 位三通道图像。不写参数则使用首轮均衡版，第二轮请加 v2，详见 [V2 导读](v2.md)，文件名需以 .tif 结尾，已存在的同名输出会被覆盖。程序阻止输入输出指向同一文件，写出后回读并逐像素核对。
+- benchmark 从输入构造五组代理实验，逐组输出九种处理阶段或参数的 SSIM 和 PSNR。加 --v2 则将首版与第二轮各阶段放在同样的 14 组样本上比较。diagnose 检查原图上下边界亮度响应，并计算复原图再模糊与输入间的均方根误差。
 - CTest 包含指标边界情况、PSF 归一化与对称性、奇偶尺寸常量图保真、五组本地 SSIM 回归测试。
-- 对完整仓库执行 `shasum -a 256 -c experiments/SHA256SUMS`，可检查四张归档 TIFF。不同编译器、FFT 实现和 TIFF 编码器可能改变末位舍入或文件头，重新生成的文件可再做像素比较。
+- 对完整仓库执行 `shasum -a 256 -c experiments/SHA256SUMS`，可检查五张归档 TIFF。不同编译器、FFT 实现和 TIFF 编码器可能改变末位舍入或文件头，重新生成的文件可再做像素比较。
