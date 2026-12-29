@@ -1,4 +1,5 @@
 #include "restore.hpp"
+#include "patches.hpp"
 #include <fftw3.h>
 #include <opencv2/imgproc.hpp>
 #include <cmath>
@@ -64,29 +65,57 @@ struct Fourier {
 };
 
 // 在 2×2 像素中心计算两个方向的差分，避免横、纵梯度错开半个像素。
+Vec2f difference(const Mat1f &x, int y, int i) {
+    int right = i + 1 < x.cols ? i + 1 : 0, down = y + 1 < x.rows ? y + 1 : 0;
+    float a = x(down, right) - x(y, i), b = x(y, right) - x(down, i);
+    return {.5f * (a + b), .5f * (a - b)};
+}
+
 struct Gradient {
     Mat2f dual, g;
     Mat3f tensor;
-    explicit Gradient(Size s) : dual(s, Vec2f(0, 0)), g(s), tensor(s) {}
+    Mat2f guide;
+    Mat1f gain, cross;
+    explicit Gradient(Size s, const Mat1f &luma) : dual(s, Vec2f(0, 0)), g(s), tensor(s) {
+        if (luma.empty())
+            return;
+        guide.create(s);
+        gain.create(s);
+        cross.create(s);
+        for (int y = 0; y < s.height; ++y)
+            for (int i = 0; i < s.width; ++i) {
+                Vec2f u = difference(luma, y, i);
+                guide(y, i) = u;
+                gain(y, i) = u.dot(u);
+            }
+        GaussianBlur(gain, gain, Size(7, 7), 1.4);
+        gain = .8f / (gain + 8.f);
+    }
 
     void shrink(const Mat1f &x, float tau, Mat1f &div) {
         const int w = x.cols, h = x.rows;
         for (int y = 0; y < h; ++y)
             for (int i = 0; i < w; ++i) {
-                int right = i + 1 < w ? i + 1 : 0, down = y + 1 < h ? y + 1 : 0;
-                float a = x(down, right) - x(y, i), b = x(y, right) - x(down, i);
-                Vec2f v = Vec2f(.5f * (a + b), .5f * (a - b)) + dual(y, i);
+                Vec2f v = difference(x, y, i) + dual(y, i);
+                if (!guide.empty())
+                    cross(y, i) = v.dot(guide(y, i));
                 g(y, i) = v;
                 tensor(y, i) = {v[0] * v[0], v[1] * v[1], v[0] * v[1]};
             }
         GaussianBlur(tensor, tensor, Size(7, 7), 1.4);
+        if (!guide.empty())
+            GaussianBlur(cross, cross, Size(7, 7), 1.4);
         const float q = tau * tau;
         // 对结构张量 T，扣除 q(T+qI)^(-1)g，保留强方向。dual 记录本轮扣除量。
         for (size_t i = 0; i < x.total(); ++i) {
             const auto t = tensor[0][i];
             float a = q + t[0], b = q + t[1], c = t[2];
             auto &v = g[0][i];
-            dual[0][i] = Vec2f(b * v[0] - c * v[1], a * v[1] - c * v[0]) * (q / (a * b - c * c));
+            // 亮度梯度与色差梯度可同向或反向，仅收缩扣除相关分量后的残差。
+            auto r = v;
+            if (!guide.empty())
+                r -= guide[0][i] * (gain[0][i] * cross[0][i]);
+            dual[0][i] = Vec2f(b * r[0] - c * r[1], a * r[1] - c * r[0]) * (q / (a * b - c * c));
             v -= 2.f * dual[0][i]; // 下一步需要收缩后的梯度减去对偶变量
         }
         // 差分的伴随算子 D^T，把方向场映射回像素。
@@ -120,7 +149,47 @@ struct Model {
                 prior(y, x) = .00012 * std::pow(f / .1, 2.7) * (1 + std::pow(f / .225, 6));
             }
     }
-    Mat1f solve(const Mat1f &input, const Params &p, float scale) {
+    // 以第一版的张量解为引导，在已知频响与块组收缩之间迭代。
+    Mat1f refine(const Mat2f &data, const Mat1f &start) {
+        constexpr float beta = .0025f, alpha = .08f, sigma = 11.f;
+        PatchGroups patches(start);
+        Mat1f x, z = start.clone(), dual(start.size(), 0.f), inv(h.size());
+        for (size_t i = 0; i < h.total(); ++i) {
+            float k = h[0][i];
+            inv[0][i] = 1.f / (k * k + beta + alpha * prior[0][i]);
+        }
+        for (int it = 0; it < 6; ++it) {
+            fft.transform(z - dual);
+            for (size_t i = 0; i < h.total(); ++i)
+                fft.freq[0][i] = (data[0][i] + beta * fft.freq[0][i]) * inv[0][i];
+            fft.inverse(x);
+            cv::max(x, 0., x);
+            cv::min(x, 255., x);
+            z = patches.denoise(x + dual, z, sigma);
+            dual += .7f * (x - z);
+        }
+        return z;
+    }
+
+    // 保留中频轮廓，弱纹理区更强地衰减二次高通分量。
+    static Mat1f contrast(const Mat1f &x, float gain) {
+        auto blur = [](const Mat &src, double sd) {
+            Mat1f dst;
+            GaussianBlur(src, dst, Size(), sd);
+            return dst;
+        };
+        Mat1f mean = blur(x, 3), var = blur(x.mul(x), 3) - mean.mul(mean);
+        cv::max(var, 0., var);
+        Mat1f high = x - blur(x, 1);
+        Mat1f fine = high - blur(high, 1);
+        Mat1f mid = blur(x, 1.8) - blur(x, 4.2);
+        // 灰度标准差达到 11 和 24 时，两项自适应权重各减半。
+        const Mat1f damping = .12f + (.55f * 121.f) / (var + 121.f);
+        const Mat1f boost = (.10f * 576.f) / (var + 576.f);
+        return x + gain * (x - blur(x, 1.5)) - fine.mul(damping) + mid.mul(boost);
+    }
+
+    Mat1f solve(const Mat1f &input, const Params &p, float scale, const Mat1f &luma = {}) {
         fft.transform(input);
         auto data = fft.freq.clone();
         Mat1f out, inv(h.size());
@@ -135,7 +204,7 @@ struct Model {
         fft.inverse(out);
         if (!p.iterations)
             return out;
-        Gradient gradient(out.size());
+        Gradient gradient(out.size(), luma);
         Mat1f div(out.size());
         for (int it = 0; it < p.iterations; ++it) {
             gradient.shrink(out, p.threshold / std::sqrt(scale), div);
@@ -149,7 +218,12 @@ struct Model {
                 cv::min(out, 255., out);
             }
         }
-        if (p.gain) {
+        if (scale == 1 && p.stage >= Stage::groups) {
+            out = refine(data, out);
+            if (p.stage == Stage::adaptive)
+                return contrast(out, p.gain);
+        }
+        if (p.gain && luma.empty()) {
             Mat1f low;
             GaussianBlur(out, low, Size(11, 11), 1.5);
             out += (out - low) * p.gain;
@@ -172,9 +246,11 @@ Mat restore(const Mat &input, Params p, bool binary, bool rgb) {
     Mat planes[3];
     split(src, planes);
     Model model(input.size(), binary);
-    constexpr float scales[] = {1, 35, 75};
+    bool guided = !rgb && p.stage != Stage::original;
+    const float scales[] = {1, guided ? 21.f : 35.f, guided ? 45.f : 75.f};
     for (int i = 0; i < 3; ++i)
-        planes[i] = model.solve(planes[i], p, rgb ? 3 : scales[i]);
+        planes[i] = model.solve(planes[i], p, rgb ? 3 : scales[i],
+                                guided && i ? Mat1f(planes[0]) : Mat1f());
     merge(planes, 3, src);
     if (!rgb)
         transform(src, src, basis.inv());

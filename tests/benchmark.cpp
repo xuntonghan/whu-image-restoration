@@ -3,8 +3,10 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <iostream>
+#include <iterator>
 #include <iomanip>
 #include <stdexcept>
+#include <string>
 
 using namespace cv;
 using namespace whu;
@@ -20,8 +22,9 @@ static Mat degrade(const Mat &src, int seed) {
 }
 
 int main(int argc, char **argv) try {
-    if (argc != 2)
-        throw std::runtime_error("usage: benchmark input.tif");
+    const bool compare = argc == 3 && std::string(argv[2]) == "--v2";
+    if (argc != 2 && !compare)
+        throw std::runtime_error("usage: benchmark input.tif [--v2]");
     Mat src = imread(argv[1], IMREAD_UNCHANGED);
     if (src.type() != CV_8UC3 || src.empty())
         throw std::runtime_error("RGB8 image required");
@@ -39,8 +42,19 @@ int main(int argc, char **argv) try {
                             {"muted_rotated", {400, 320}, true, .53, 22, .52, 2029},
                             {"muted", {400, 320}, false, .53, 22, .52, 2030},
                             {"dark", {400, 320}, true, .24, 0, .52, 2031},
-                            {"extra_scale", {525, 415}, false, .65, 12, .6, 1024}};
-    for (auto &s : scenes) {
+                            {"extra_scale", {525, 415}, false, .65, 12, .6, 1024},
+                            {"wide", {315, 249}, true, .82, 5, .72, 412},
+                            {"zoom", {756, 600}, false, .84, 4, .25, 418},
+                            {"zoom_rotated", {600, 480}, true, .91, 0, .93, 419},
+                            {"mid", {320, 256}, false, .38, 8, .66, 2853},
+                            {"dim", {350, 280}, true, .29, 18, .88, 115},
+                            {"check_a", {513, 399}, true, .85, 7, .76, 9271},
+                            {"check_b", {640, 512}, false, .73, 0, .42, 9272},
+                            {"check_c", {405, 324}, true, .43, 5, .78, 9273},
+                            {"check_d", {360, 288}, false, 1, 0, .51, 9274}};
+    const size_t count = compare ? std::size(scenes) : 5;
+    for (size_t i = 0; i < count; ++i) {
+        const auto &s = scenes[i];
         Mat ref;
         resize(src, ref, s.size, 0, 0, INTER_AREA);
         if (s.rotate)
@@ -54,6 +68,17 @@ int main(int argc, char **argv) try {
             std::cout << s.name << ',' << name << ',' << v.ssim << ',' << v.psnr << '\n';
             return v.ssim;
         };
+        if (compare) {
+            score("balanced", restore(y));
+            auto guided = balanced;
+            guided.stage = Stage::guided;
+            score("guided", restore(y, guided));
+            auto groups = v2;
+            groups.stage = Stage::groups;
+            score("groups", restore(y, groups));
+            score("v2", restore(y, v2));
+            continue;
+        }
         double initial = score("degraded", y);
         Params p = balanced;
         p.iterations = 0;
